@@ -1699,22 +1699,22 @@ class TokenAutocomplete {
      * The query is never parsed as HTML: matching text nodes are replaced via the DOM, so special characters in the
      * query neither break the markup nor allow injecting any. Text which has already been marked is left untouched.
      *
-     * @param {HTMLElement} element - the rendered suggestion to mark the query in
+     * @param {HTMLElement} _element - the rendered suggestion to mark the query in
      * @param {string} query - the text entered by the user
      */
-    static highlightMatches(element: HTMLElement, query: string) {
+    static highlightMatches(_element: HTMLElement, query: string) {
         const pattern = TokenAutocomplete.compileHighlightPattern(query);
         if (pattern === null) {
             return;
         }
 
-        const highlightTargets = element.querySelectorAll('[data-highlight]');
-        if (highlightTargets.length === 0) {
-            TokenAutocomplete.highlightMatchesInTextNodes(element, pattern);
+        const _highlightTargets = _element.querySelectorAll('[data-highlight]');
+        if (_highlightTargets.length === 0) {
+            TokenAutocomplete.highlightMatchesInTextNodes(_element, pattern);
             return;
         }
-        for (let i = 0; i < highlightTargets.length; i++) {
-            TokenAutocomplete.highlightMatchesInTextNodes(highlightTargets[i], pattern);
+        for (let i = 0; i < _highlightTargets.length; i++) {
+            TokenAutocomplete.highlightMatchesInTextNodes(_highlightTargets[i], pattern);
         }
     }
 
@@ -1792,20 +1792,20 @@ class TokenAutocomplete {
      *
      * The text nodes are collected first, as replacing them while walking the tree would derail the walker.
      *
-     * @param {Node} root - the node whose text should be marked
+     * @param {Node} _root - the node whose text should be marked
      * @param {RegExp} pattern - the global pattern to mark the matches of
      */
-    private static highlightMatchesInTextNodes(root: Node, pattern: RegExp) {
-        const textNodes: Text[] = [];
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+    private static highlightMatchesInTextNodes(_root: Node, pattern: RegExp) {
+        const _textNodes: Text[] = [];
+        const walker = document.createTreeWalker(_root, NodeFilter.SHOW_TEXT, null);
         while (walker.nextNode()) {
-            const textNode = walker.currentNode as Text;
-            const parent = textNode.parentNode;
-            if (!(parent instanceof HTMLElement && parent.classList.contains('token-autocomplete-match'))) {
-                textNodes.push(textNode);
+            const _textNode = walker.currentNode as Text;
+            const _parent = _textNode.parentNode;
+            if (!(_parent instanceof HTMLElement && _parent.classList.contains('token-autocomplete-match'))) {
+                _textNodes.push(_textNode);
             }
         }
-        textNodes.forEach(textNode => TokenAutocomplete.highlightTextNode(textNode, pattern));
+        _textNodes.forEach(_textNode => TokenAutocomplete.highlightTextNode(_textNode, pattern));
     }
 
     /**
@@ -1813,34 +1813,34 @@ class TokenAutocomplete {
      *
      * The text node is left as it is if the pattern does not match.
      *
-     * @param {Text} textNode - the text node to search for matches
+     * @param {Text} _textNode - the text node to search for matches
      * @param {RegExp} pattern - the global pattern to mark the matches of
      */
-    private static highlightTextNode(textNode: Text, pattern: RegExp) {
-        const text = textNode.data;
+    private static highlightTextNode(_textNode: Text, pattern: RegExp) {
+        const text = _textNode.data;
         pattern.lastIndex = 0;
         let match = pattern.exec(text);
         if (match === null) {
             return;
         }
 
-        const fragment = document.createDocumentFragment();
+        const _fragment = document.createDocumentFragment();
         let position = 0;
         while (match !== null) {
             if (match.index > position) {
-                fragment.appendChild(document.createTextNode(text.substring(position, match.index)));
+                _fragment.appendChild(document.createTextNode(text.substring(position, match.index)));
             }
-            const mark = document.createElement('mark');
-            mark.classList.add('token-autocomplete-match');
-            mark.textContent = match[0];
-            fragment.appendChild(mark);
+            const _mark = document.createElement('mark');
+            _mark.classList.add('token-autocomplete-match');
+            _mark.textContent = match[0];
+            _fragment.appendChild(_mark);
             position = match.index + match[0].length;
             match = pattern.exec(text);
         }
         if (position < text.length) {
-            fragment.appendChild(document.createTextNode(text.substring(position)));
+            _fragment.appendChild(document.createTextNode(text.substring(position)));
         }
-        textNode.parentNode?.replaceChild(fragment, textNode);
+        _textNode.parentNode?.replaceChild(_fragment, _textNode);
     }
 
     /**

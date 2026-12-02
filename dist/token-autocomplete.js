@@ -568,21 +568,21 @@ var TokenAutocomplete = /** @class */ (function () {
      * The query is never parsed as HTML: matching text nodes are replaced via the DOM, so special characters in the
      * query neither break the markup nor allow injecting any. Text which has already been marked is left untouched.
      *
-     * @param {HTMLElement} element - the rendered suggestion to mark the query in
+     * @param {HTMLElement} _element - the rendered suggestion to mark the query in
      * @param {string} query - the text entered by the user
      */
-    TokenAutocomplete.highlightMatches = function (element, query) {
+    TokenAutocomplete.highlightMatches = function (_element, query) {
         var pattern = TokenAutocomplete.compileHighlightPattern(query);
         if (pattern === null) {
             return;
         }
-        var highlightTargets = element.querySelectorAll('[data-highlight]');
-        if (highlightTargets.length === 0) {
-            TokenAutocomplete.highlightMatchesInTextNodes(element, pattern);
+        var _highlightTargets = _element.querySelectorAll('[data-highlight]');
+        if (_highlightTargets.length === 0) {
+            TokenAutocomplete.highlightMatchesInTextNodes(_element, pattern);
             return;
         }
-        for (var i = 0; i < highlightTargets.length; i++) {
-            TokenAutocomplete.highlightMatchesInTextNodes(highlightTargets[i], pattern);
+        for (var i = 0; i < _highlightTargets.length; i++) {
+            TokenAutocomplete.highlightMatchesInTextNodes(_highlightTargets[i], pattern);
         }
     };
     /**
@@ -656,54 +656,54 @@ var TokenAutocomplete = /** @class */ (function () {
      *
      * The text nodes are collected first, as replacing them while walking the tree would derail the walker.
      *
-     * @param {Node} root - the node whose text should be marked
+     * @param {Node} _root - the node whose text should be marked
      * @param {RegExp} pattern - the global pattern to mark the matches of
      */
-    TokenAutocomplete.highlightMatchesInTextNodes = function (root, pattern) {
-        var textNodes = [];
-        var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+    TokenAutocomplete.highlightMatchesInTextNodes = function (_root, pattern) {
+        var _textNodes = [];
+        var walker = document.createTreeWalker(_root, NodeFilter.SHOW_TEXT, null);
         while (walker.nextNode()) {
-            var textNode = walker.currentNode;
-            var parent_1 = textNode.parentNode;
-            if (!(parent_1 instanceof HTMLElement && parent_1.classList.contains('token-autocomplete-match'))) {
-                textNodes.push(textNode);
+            var _textNode = walker.currentNode;
+            var _parent = _textNode.parentNode;
+            if (!(_parent instanceof HTMLElement && _parent.classList.contains('token-autocomplete-match'))) {
+                _textNodes.push(_textNode);
             }
         }
-        textNodes.forEach(function (textNode) { return TokenAutocomplete.highlightTextNode(textNode, pattern); });
+        _textNodes.forEach(function (_textNode) { return TokenAutocomplete.highlightTextNode(_textNode, pattern); });
     };
     /**
      * Replaces the given text node by plain text nodes and a mark element for each match of the given pattern.
      *
      * The text node is left as it is if the pattern does not match.
      *
-     * @param {Text} textNode - the text node to search for matches
+     * @param {Text} _textNode - the text node to search for matches
      * @param {RegExp} pattern - the global pattern to mark the matches of
      */
-    TokenAutocomplete.highlightTextNode = function (textNode, pattern) {
+    TokenAutocomplete.highlightTextNode = function (_textNode, pattern) {
         var _c;
-        var text = textNode.data;
+        var text = _textNode.data;
         pattern.lastIndex = 0;
         var match = pattern.exec(text);
         if (match === null) {
             return;
         }
-        var fragment = document.createDocumentFragment();
+        var _fragment = document.createDocumentFragment();
         var position = 0;
         while (match !== null) {
             if (match.index > position) {
-                fragment.appendChild(document.createTextNode(text.substring(position, match.index)));
+                _fragment.appendChild(document.createTextNode(text.substring(position, match.index)));
             }
-            var mark = document.createElement('mark');
-            mark.classList.add('token-autocomplete-match');
-            mark.textContent = match[0];
-            fragment.appendChild(mark);
+            var _mark = document.createElement('mark');
+            _mark.classList.add('token-autocomplete-match');
+            _mark.textContent = match[0];
+            _fragment.appendChild(_mark);
             position = match.index + match[0].length;
             match = pattern.exec(text);
         }
         if (position < text.length) {
-            fragment.appendChild(document.createTextNode(text.substring(position)));
+            _fragment.appendChild(document.createTextNode(text.substring(position)));
         }
-        (_c = textNode.parentNode) === null || _c === void 0 ? void 0 : _c.replaceChild(fragment, textNode);
+        (_c = _textNode.parentNode) === null || _c === void 0 ? void 0 : _c.replaceChild(_fragment, _textNode);
     };
     /**
      * Lists the lower case letters carrying diacritics for each base letter, like "àáâãäå…" for "a".
