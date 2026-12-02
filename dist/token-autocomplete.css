@@ -177,6 +177,13 @@
     color: #808080;
 }
 
+mark.token-autocomplete-match {
+    padding: 0;
+    color: inherit;
+    background: transparent;
+    font-weight: bold;
+}
+
 .token-autocomplete-container.token-autocomplete-singleselect.token-autocomplete-has-value .token-autocomplete-input {
     padding-right: 50px;
 }

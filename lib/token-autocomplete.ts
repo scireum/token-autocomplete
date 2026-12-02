@@ -38,6 +38,7 @@ interface Options {
     showSuggestionsOnFocus: boolean,
     requestDelay: number,
     maxInputLength?: number | null,
+    highlightQuery?: boolean,
 }
 
 enum SelectModes {
@@ -165,6 +166,7 @@ class TokenAutocomplete {
         showSuggestionsOnFocus: true,
         requestDelay: 200,
         maxInputLength: null,
+        highlightQuery: false,
     };
     log: any;
 
@@ -1551,6 +1553,11 @@ class TokenAutocomplete {
         addSuggestion(suggestion: Suggestion, showSuggestions = true) {
             let element = this.renderer(suggestion);
 
+            // The placeholder offering a custom entry only repeats the input, marking it would tell the user nothing.
+            if (this.parent.options.highlightQuery && !suggestion.disabled && suggestion.type !== '_no_match_') {
+                TokenAutocomplete.highlightMatches(element, this.parent.getCurrentInput());
+            }
+
             let value = suggestion.id || suggestion.value;
             let text = suggestion.completionLabel || suggestion.fieldLabel;
 
@@ -1659,5 +1666,220 @@ class TokenAutocomplete {
             return suggestion.dataset.disabled === 'true';
         }
         return true;
+    }
+
+    /**
+     * Maps German umlauts and the sharp s to their transcription, which is commonly used in product data.
+     */
+    private static readonly TRANSCRIPTIONS_BY_UMLAUT: { [umlaut: string]: string } = {
+        'ä': 'ae', 'ö': 'oe', 'ü': 'ue', 'ß': 'ss'
+    };
+
+    /**
+     * Maps the transcriptions of German umlauts and the sharp s back to the original letter.
+     */
+    private static readonly UMLAUTS_BY_TRANSCRIPTION: { [transcription: string]: string } = {
+        'ae': 'ä', 'oe': 'ö', 'ue': 'ü', 'ss': 'ß'
+    };
+
+    /**
+     * Caches the lower case letters carrying diacritics per base letter, see getDiacriticVariants.
+     */
+    private static diacriticVariants: { [letter: string]: string } | null = null;
+
+    /**
+     * Wraps each occurrence of the words of the given query within the text of the given element in a mark element.
+     *
+     * Words shorter than two characters are ignored, as a single letter would be marked in almost every suggestion.
+     * Matches are found regardless of case and also inside words, so that a query like "ventilator" is marked within
+     * compound words like "Rohrventilator". Different spellings of umlauts and accents are matched as well, so
+     * "lufter" marks "Lüfter" and "säge" marks "Saege" and vice versa. Where words overlap, the longer one wins. If
+     * the element contains descendants carrying a data-highlight attribute, only their text is marked.
+     *
+     * The query is never parsed as HTML: matching text nodes are replaced via the DOM, so special characters in the
+     * query neither break the markup nor allow injecting any. Text which has already been marked is left untouched.
+     *
+     * @param {HTMLElement} element - the rendered suggestion to mark the query in
+     * @param {string} query - the text entered by the user
+     */
+    static highlightMatches(element: HTMLElement, query: string) {
+        const pattern = TokenAutocomplete.compileHighlightPattern(query);
+        if (pattern === null) {
+            return;
+        }
+
+        const highlightTargets = element.querySelectorAll('[data-highlight]');
+        if (highlightTargets.length === 0) {
+            TokenAutocomplete.highlightMatchesInTextNodes(element, pattern);
+            return;
+        }
+        for (let i = 0; i < highlightTargets.length; i++) {
+            TokenAutocomplete.highlightMatchesInTextNodes(highlightTargets[i], pattern);
+        }
+    }
+
+    /**
+     * Compiles a pattern matching any of the words of the given query in their different spellings.
+     *
+     * The words are sorted by descending length, so that the longer one wins where words overlap.
+     *
+     * @param {string} query - the text entered by the user
+     * @returns {RegExp | null} a global, case-insensitive pattern or null if the query contains no word worth marking
+     */
+    private static compileHighlightPattern(query: string): RegExp | null {
+        const words = query.split(/\s+/)
+            .filter(word => word.length >= 2)
+            .sort((a, b) => b.length - a.length)
+            .map(word => TokenAutocomplete.compileWordPattern(word));
+        if (words.length === 0) {
+            return null;
+        }
+        return new RegExp(words.join('|'), 'gi');
+    }
+
+    /**
+     * Converts the given word into a pattern which also matches other spellings of umlauts and accents.
+     *
+     * Each letter also matches its variants carrying diacritics, so "lufter" matches "Lüfter" and "geisoleerd" matches
+     * "geïsoleerd". German umlauts and the sharp s additionally match their transcription and vice versa: "säge"
+     * matches "Saege" and "strasse" matches "Straße". Any other character is matched literally.
+     *
+     * @param {string} word - a word entered by the user
+     * @returns {string} the source of a regular expression matching the word in its different spellings
+     */
+    private static compileWordPattern(word: string): string {
+        const lowerCaseWord = word.toLowerCase();
+        let pattern = '';
+        let index = 0;
+        while (index < lowerCaseWord.length) {
+            const pair = lowerCaseWord.substr(index, 2);
+            const umlaut = TokenAutocomplete.UMLAUTS_BY_TRANSCRIPTION[pair];
+            if (umlaut !== undefined) {
+                pattern += '(?:' + pair + '|' + umlaut + ')';
+                index += 2;
+                continue;
+            }
+
+            const character = lowerCaseWord.charAt(index);
+            const transcription = TokenAutocomplete.TRANSCRIPTIONS_BY_UMLAUT[character];
+            if (transcription !== undefined) {
+                pattern += '(?:' + transcription + '|' + TokenAutocomplete.compileLetterPattern(character) + ')';
+            } else {
+                pattern += TokenAutocomplete.compileLetterPattern(character);
+            }
+            index++;
+        }
+        return pattern;
+    }
+
+    /**
+     * Compiles a pattern matching the given character and, if it is a letter, also its variants carrying diacritics.
+     *
+     * @param {string} character - a lower case character of the query
+     * @returns {string} a character class like "[aàáâãäå]" or the escaped character itself
+     */
+    private static compileLetterPattern(character: string): string {
+        const baseLetter = TokenAutocomplete.removeDiacritic(character);
+        const variants = TokenAutocomplete.getDiacriticVariants()[baseLetter];
+        if (variants === undefined) {
+            return character.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        }
+        return '[' + baseLetter + variants + ']';
+    }
+
+    /**
+     * Wraps the matches of the given pattern within the text nodes below the given root in mark elements.
+     *
+     * The text nodes are collected first, as replacing them while walking the tree would derail the walker.
+     *
+     * @param {Node} root - the node whose text should be marked
+     * @param {RegExp} pattern - the global pattern to mark the matches of
+     */
+    private static highlightMatchesInTextNodes(root: Node, pattern: RegExp) {
+        const textNodes: Text[] = [];
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+        while (walker.nextNode()) {
+            const textNode = walker.currentNode as Text;
+            const parent = textNode.parentNode;
+            if (!(parent instanceof HTMLElement && parent.classList.contains('token-autocomplete-match'))) {
+                textNodes.push(textNode);
+            }
+        }
+        textNodes.forEach(textNode => TokenAutocomplete.highlightTextNode(textNode, pattern));
+    }
+
+    /**
+     * Replaces the given text node by plain text nodes and a mark element for each match of the given pattern.
+     *
+     * The text node is left as it is if the pattern does not match.
+     *
+     * @param {Text} textNode - the text node to search for matches
+     * @param {RegExp} pattern - the global pattern to mark the matches of
+     */
+    private static highlightTextNode(textNode: Text, pattern: RegExp) {
+        const text = textNode.data;
+        pattern.lastIndex = 0;
+        let match = pattern.exec(text);
+        if (match === null) {
+            return;
+        }
+
+        const fragment = document.createDocumentFragment();
+        let position = 0;
+        while (match !== null) {
+            if (match.index > position) {
+                fragment.appendChild(document.createTextNode(text.substring(position, match.index)));
+            }
+            const mark = document.createElement('mark');
+            mark.classList.add('token-autocomplete-match');
+            mark.textContent = match[0];
+            fragment.appendChild(mark);
+            position = match.index + match[0].length;
+            match = pattern.exec(text);
+        }
+        if (position < text.length) {
+            fragment.appendChild(document.createTextNode(text.substring(position)));
+        }
+        textNode.parentNode?.replaceChild(fragment, textNode);
+    }
+
+    /**
+     * Lists the lower case letters carrying diacritics for each base letter, like "àáâãäå…" for "a".
+     *
+     * The list is computed once from the Latin letters known to Unicode. It is empty in browsers lacking
+     * String.prototype.normalize, so that only the transcriptions of umlauts are matched there.
+     *
+     * @returns {{ [letter: string]: string }} the variants per base letter
+     */
+    private static getDiacriticVariants(): { [letter: string]: string } {
+        if (TokenAutocomplete.diacriticVariants === null) {
+            const variants: { [letter: string]: string } = {};
+            for (let code = 0x00C0; code <= 0x024F; code++) {
+                const letter = String.fromCharCode(code).toLowerCase();
+                const baseLetter = TokenAutocomplete.removeDiacritic(letter);
+                if (baseLetter !== letter && /^[a-z]$/.test(baseLetter)
+                    && (variants[baseLetter] || '').indexOf(letter) < 0) {
+                    variants[baseLetter] = (variants[baseLetter] || '') + letter;
+                }
+            }
+            TokenAutocomplete.diacriticVariants = variants;
+        }
+        return TokenAutocomplete.diacriticVariants;
+    }
+
+    /**
+     * Removes a diacritic like an umlaut or an accent from the given Latin letter, so "ä" becomes "a".
+     *
+     * @param {string} character - the character to remove the diacritic from
+     * @returns {string} the base letter or the given character if it carries no diacritic
+     */
+    private static removeDiacritic(character: string): string {
+        const code = character.charCodeAt(0);
+        // Only Latin letters are considered, as other scripts like Hangul would decompose into unrelated characters.
+        if (character.length !== 1 || code < 0x00C0 || code > 0x024F
+            || typeof (String.prototype as any).normalize !== 'function') {
+            return character;
+        }
+        return (character as any).normalize('NFD').charAt(0);
     }
 }
