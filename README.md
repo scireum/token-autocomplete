@@ -41,13 +41,14 @@ This library requires a somewhat modern browser (ES5 or later) and additionally 
 
 If `highlightQuery` is enabled, the words entered by the user are marked in each displayed suggestion by wrapping them
 in `<mark class="token-autocomplete-match">`. Words with less than two characters are ignored. Matches are found
-regardless of case and also inside words, so `ventilator` is also marked in "Rohrventilator". Different spellings of
-umlauts and accents are matched as well: `lufter` marks "Lüfter" and `geisoleerd` marks "geïsoleerd". German umlauts and
-"ß" also match their transcription and vice versa, so `säge` marks "Saege" and `strasse` marks "Straße". Disabled
-suggestions, like headings, are never marked.
+regardless of case and accents and also inside words, so `ventilator` is also marked in "Rohrventilator" and `noel`
+marks "Noël". German umlauts match their base letter as well as their transcription and vice versa, so `lufter` marks
+"Lüfter", `säge` marks "Saege" and `strasse` marks "Straße". Overlapping or adjacent matches are merged into one mark.
+Disabled suggestions, like headings, are never marked. Browsers lacking `String.prototype.normalize` only match accents
+spelled exactly as in the suggestion.
 
 By default, the whole text of a suggestion is searched for matches. If the element created by the `suggestionRenderer`
-contains elements with a `data-highlight` attribute, only their text is marked:
+carries or contains elements with a `data-highlight` attribute, only their text is marked:
 
 ```
 <li>

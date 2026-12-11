@@ -14,6 +14,13 @@ interface Suggestion {
     disabled: boolean | null
 }
 
+interface FoldedText {
+    text: string,
+    // For each character of text: the range of the original text it was folded from.
+    starts: number[],
+    ends: number[]
+}
+
 interface Options {
     name: string,
     selector: HTMLElement | string,
@@ -1144,6 +1151,8 @@ class TokenAutocomplete {
         request: XMLHttpRequest | null;
         timeout: number | undefined;
         scrollParent: HTMLElement | Window | null = null;
+        // The words of the query the displayed suggestions were loaded for, as computed by foldQuery.
+        highlightedWords: string[][] = [];
         private hideHandler = () => {
             this.hideSuggestions();
         }
@@ -1277,6 +1286,7 @@ class TokenAutocomplete {
             }
             if (Array.isArray(this.parent.options.initialSuggestions)) {
                 this.clearSuggestions();
+                this.prepareHighlighting(value);
                 this.parent.options.initialSuggestions.forEach(suggestion => {
                     if (typeof suggestion !== 'object') {
                         // The suggestion is of wrong type and therefore ignored.
@@ -1466,6 +1476,7 @@ class TokenAutocomplete {
                 this.request = null;
 
                 this.clearSuggestions();
+                this.prepareHighlighting(query);
 
                 let answer = request.response;
                 if (answer == null) {
@@ -1545,6 +1556,18 @@ class TokenAutocomplete {
         }
 
         /**
+         * Folds the given query once for all suggestions which are about to be added.
+         *
+         * The suggestions are marked for the query they were loaded for. The current input may already differ if the
+         * user kept typing while the request was pending.
+         *
+         * @param {string} query - the query the suggestions are loaded for
+         */
+        prepareHighlighting(query: string) {
+            this.highlightedWords = this.parent.options.highlightQuery ? TokenAutocomplete.foldQuery(query) : [];
+        }
+
+        /**
          * Adds a suggestion with the given text matching the users input to the dropdown.
          *
          * @param {string} suggestion - the metadata of the suggestion that should be added
@@ -1555,7 +1578,7 @@ class TokenAutocomplete {
 
             // The placeholder offering a custom entry only repeats the input, marking it would tell the user nothing.
             if (this.parent.options.highlightQuery && !suggestion.disabled && suggestion.type !== '_no_match_') {
-                TokenAutocomplete.highlightMatches(element, this.parent.getCurrentInput());
+                TokenAutocomplete.highlightMatches(element, this.highlightedWords);
             }
 
             let value = suggestion.id || suggestion.value;
@@ -1669,133 +1692,169 @@ class TokenAutocomplete {
     }
 
     /**
-     * Maps German umlauts and the sharp s to their transcription, which is commonly used in product data.
+     * Lists the letters which Unicode does not decompose into a base letter and a combining mark.
      */
-    private static readonly TRANSCRIPTIONS_BY_UMLAUT: { [umlaut: string]: string } = {
-        'ä': 'ae', 'ö': 'oe', 'ü': 'ue', 'ß': 'ss'
+    private static readonly FOLDED_LETTERS: { [letter: string]: string } = {
+        'ß': 'ss', 'æ': 'ae', 'œ': 'oe', 'ø': 'o', 'ł': 'l', 'đ': 'd'
     };
 
     /**
-     * Maps the transcriptions of German umlauts and the sharp s back to the original letter.
+     * Maps German umlauts to their transcription, which is commonly used in product data.
      */
-    private static readonly UMLAUTS_BY_TRANSCRIPTION: { [transcription: string]: string } = {
-        'ae': 'ä', 'oe': 'ö', 'ue': 'ü', 'ss': 'ß'
+    private static readonly TRANSCRIBED_UMLAUTS: { [letter: string]: string } = {
+        'ä': 'ae', 'ö': 'oe', 'ü': 'ue'
     };
 
     /**
-     * Caches the lower case letters carrying diacritics per base letter, see getDiacriticVariants.
+     * Matches Unicode's combining diacritical marks, like the diaeresis which NFD splits off from "ü".
      */
-    private static diacriticVariants: { [letter: string]: string } | null = null;
+    private static readonly COMBINING_MARKS = /[\u0300-\u036f]/g;
 
     /**
-     * Wraps each occurrence of the words of the given query within the text of the given element in a mark element.
+     * Folds without and with transcribing umlauts, so that "lufter" finds "Lüfter" and "saege" finds "Säge".
+     */
+    private static readonly FOLD_MODES = [false, true];
+
+    /**
+     * Wraps each occurrence of the given words within the text of the given element in a mark element.
      *
-     * Words shorter than two characters are ignored, as a single letter would be marked in almost every suggestion.
-     * Matches are found regardless of case and also inside words, so that a query like "ventilator" is marked within
-     * compound words like "Rohrventilator". Different spellings of umlauts and accents are matched as well, so
-     * "lufter" marks "Lüfter" and "säge" marks "Saege" and vice versa. Where words overlap, the longer one wins. If
-     * the element contains descendants carrying a data-highlight attribute, only their text is marked.
+     * Matches are found regardless of case and accents and also inside words, so that a query like "ventilator" is
+     * marked within compound words like "Rohrventilator" and "noel" marks "Noël". German umlauts match their base
+     * letter as well as their transcription, so "lufter" marks "Lüfter" and "säge" marks "Saege" and vice versa.
+     * Overlapping or adjacent matches are merged into one mark. If the element itself or any of its descendants
+     * carries a data-highlight attribute, only the text of these elements is marked.
      *
-     * The query is never parsed as HTML: matching text nodes are replaced via the DOM, so special characters in the
+     * The text is never parsed as HTML: matching text nodes are replaced via the DOM, so special characters in the
      * query neither break the markup nor allow injecting any. Text which has already been marked is left untouched.
      *
      * @param {HTMLElement} _element - the rendered suggestion to mark the query in
-     * @param {string} query - the text entered by the user
+     * @param {string[][]} foldedWords - the words entered by the user, as computed by foldQuery
      */
-    static highlightMatches(_element: HTMLElement, query: string) {
-        const pattern = TokenAutocomplete.compileHighlightPattern(query);
-        if (pattern === null) {
+    static highlightMatches(_element: HTMLElement, foldedWords: string[][]) {
+        if (foldedWords.every(words => words.length === 0)) {
             return;
         }
 
+        if (_element.hasAttribute('data-highlight')) {
+            TokenAutocomplete.highlightMatchesInTextNodes(_element, foldedWords);
+            return;
+        }
         const _highlightTargets = _element.querySelectorAll('[data-highlight]');
         if (_highlightTargets.length === 0) {
-            TokenAutocomplete.highlightMatchesInTextNodes(_element, pattern);
+            TokenAutocomplete.highlightMatchesInTextNodes(_element, foldedWords);
             return;
         }
         for (let i = 0; i < _highlightTargets.length; i++) {
-            TokenAutocomplete.highlightMatchesInTextNodes(_highlightTargets[i], pattern);
+            TokenAutocomplete.highlightMatchesInTextNodes(_highlightTargets[i], foldedWords);
         }
     }
 
     /**
-     * Compiles a pattern matching any of the words of the given query in their different spellings.
+     * Folds each word of the given query once per mode of FOLD_MODES.
      *
-     * The words are sorted by descending length, so that the longer one wins where words overlap.
+     * Words shorter than two characters are skipped, as a single letter would be marked in almost every suggestion.
      *
      * @param {string} query - the text entered by the user
-     * @returns {RegExp | null} a global, case-insensitive pattern or null if the query contains no word worth marking
+     * @returns {string[][]} the folded words for each mode of FOLD_MODES, in the same order
      */
-    private static compileHighlightPattern(query: string): RegExp | null {
-        const words = query.split(/\s+/)
-            .filter(word => word.length >= 2)
-            .sort((a, b) => b.length - a.length)
-            .map(word => TokenAutocomplete.compileWordPattern(word));
-        if (words.length === 0) {
-            return null;
-        }
-        return new RegExp(words.join('|'), 'gi');
+    static foldQuery(query: string): string[][] {
+        const words = query.split(/\s+/).filter(word => word.length >= 2);
+        return TokenAutocomplete.FOLD_MODES.map(transcribeUmlauts => words
+            .map(word => TokenAutocomplete.fold(word, transcribeUmlauts).text)
+            .filter(word => word.length > 0));
     }
 
     /**
-     * Converts the given word into a pattern which also matches other spellings of umlauts and accents.
+     * Folds the given text into lower case without diacritics and remembers where each folded character came from.
      *
-     * Each letter also matches its variants carrying diacritics, so "lufter" matches "Lüfter" and "geisoleerd" matches
-     * "geïsoleerd". German umlauts and the sharp s additionally match their transcription and vice versa: "säge"
-     * matches "Saege" and "strasse" matches "Straße". Any other character is matched literally.
+     * "Noël" becomes "noel". Umlauts become their base letter ("Lüfter" becomes "lufter") or, with transcribeUmlauts,
+     * their transcription ("Säge" becomes "saege"). Decomposed text ("u" followed by a combining diaeresis) is folded
+     * like its precomposed form.
      *
-     * @param {string} word - a word entered by the user
-     * @returns {string} the source of a regular expression matching the word in its different spellings
+     * @param {string} text - the text to fold
+     * @param {boolean} transcribeUmlauts - whether umlauts are replaced by their transcription instead of their base
+     * letter
+     * @returns {FoldedText} the folded text along with the range of the original text each character was folded from
      */
-    private static compileWordPattern(word: string): string {
-        const lowerCaseWord = word.toLowerCase();
-        let pattern = '';
-        let index = 0;
-        while (index < lowerCaseWord.length) {
-            const pair = lowerCaseWord.substr(index, 2);
-            const umlaut = TokenAutocomplete.UMLAUTS_BY_TRANSCRIPTION[pair];
-            if (umlaut !== undefined) {
-                pattern += '(?:' + pair + '|' + umlaut + ')';
-                index += 2;
-                continue;
+    private static fold(text: string, transcribeUmlauts: boolean): FoldedText {
+        const folded: FoldedText = {text: '', starts: [], ends: []};
+        let start = 0;
+        while (start < text.length) {
+            // A letter and the combining marks following it are folded as one.
+            let end = start + 1;
+            while (end < text.length && text.charAt(end).replace(TokenAutocomplete.COMBINING_MARKS, '') === '') {
+                end++;
             }
+            const letter = TokenAutocomplete.normalize(text.substring(start, end), 'NFC').toLowerCase();
+            const replacement = (transcribeUmlauts && TokenAutocomplete.TRANSCRIBED_UMLAUTS[letter])
+                || TokenAutocomplete.FOLDED_LETTERS[letter]
+                || TokenAutocomplete.normalize(letter, 'NFD').replace(TokenAutocomplete.COMBINING_MARKS, '');
+            for (let i = 0; i < replacement.length; i++) {
+                folded.text += replacement.charAt(i);
+                folded.starts.push(start);
+                folded.ends.push(end);
+            }
+            start = end;
+        }
+        return folded;
+    }
 
-            const character = lowerCaseWord.charAt(index);
-            const transcription = TokenAutocomplete.TRANSCRIPTIONS_BY_UMLAUT[character];
-            if (transcription !== undefined) {
-                pattern += '(?:' + transcription + '|' + TokenAutocomplete.compileLetterPattern(character) + ')';
+    /**
+     * Finds the ranges of the given text to mark, merging overlapping and adjacent matches into one.
+     *
+     * @param {string} text - the text to search for the words
+     * @param {string[][]} foldedWords - the words entered by the user, as computed by foldQuery
+     * @returns {number[][]} sorted, disjoint [start, end) ranges within the given text
+     */
+    private static findMatches(text: string, foldedWords: string[][]): number[][] {
+        const ranges: number[][] = [];
+        TokenAutocomplete.FOLD_MODES.forEach((transcribeUmlauts, mode) => {
+            const folded = TokenAutocomplete.fold(text, transcribeUmlauts);
+            foldedWords[mode].forEach(word => {
+                let index = folded.text.indexOf(word);
+                while (index >= 0) {
+                    ranges.push([folded.starts[index], folded.ends[index + word.length - 1]]);
+                    index = folded.text.indexOf(word, index + 1);
+                }
+            });
+        });
+
+        ranges.sort((a, b) => a[0] - b[0]);
+        const merged: number[][] = [];
+        ranges.forEach(range => {
+            const last = merged[merged.length - 1];
+            if (last !== undefined && range[0] <= last[1]) {
+                last[1] = Math.max(last[1], range[1]);
             } else {
-                pattern += TokenAutocomplete.compileLetterPattern(character);
+                merged.push([range[0], range[1]]);
             }
-            index++;
-        }
-        return pattern;
+        });
+        return merged;
     }
 
     /**
-     * Compiles a pattern matching the given character and, if it is a letter, also its variants carrying diacritics.
+     * Converts the given text into the given Unicode normalization form.
      *
-     * @param {string} character - a lower case character of the query
-     * @returns {string} a character class like "[aàáâãäå]" or the escaped character itself
+     * Browsers lacking String.prototype.normalize keep the text as it is, so only exact spellings of accents match
+     * there.
+     *
+     * @param {string} text - the text to normalize
+     * @param {string} form - the normalization form, like "NFC" or "NFD"
+     * @returns {string} the normalized text
      */
-    private static compileLetterPattern(character: string): string {
-        const baseLetter = TokenAutocomplete.removeDiacritic(character);
-        const variants = TokenAutocomplete.getDiacriticVariants()[baseLetter];
-        if (variants === undefined) {
-            return character.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        }
-        return '[' + baseLetter + variants + ']';
+    private static normalize(text: string, form: string): string {
+        return typeof (String.prototype as any).normalize === 'function' ? (text as any).normalize(form) : text;
     }
 
     /**
-     * Wraps the matches of the given pattern within the text nodes below the given root in mark elements.
+     * Wraps the matches of the given words within the text nodes below the given root in mark elements.
      *
      * The text nodes are collected first, as replacing them while walking the tree would derail the walker.
      *
      * @param {Node} _root - the node whose text should be marked
-     * @param {RegExp} pattern - the global pattern to mark the matches of
+     * @param {string[][]} foldedWords - the words entered by the user, as computed by foldQuery
      */
-    private static highlightMatchesInTextNodes(_root: Node, pattern: RegExp) {
+    private static highlightMatchesInTextNodes(_root: Node, foldedWords: string[][]) {
         const _textNodes: Text[] = [];
         const walker = document.createTreeWalker(_root, NodeFilter.SHOW_TEXT, null);
         while (walker.nextNode()) {
@@ -1805,81 +1864,39 @@ class TokenAutocomplete {
                 _textNodes.push(_textNode);
             }
         }
-        _textNodes.forEach(_textNode => TokenAutocomplete.highlightTextNode(_textNode, pattern));
+        _textNodes.forEach(_textNode => TokenAutocomplete.highlightTextNode(_textNode, foldedWords));
     }
 
     /**
-     * Replaces the given text node by plain text nodes and a mark element for each match of the given pattern.
+     * Replaces the given text node by plain text nodes and a mark element for each match of the given words.
      *
-     * The text node is left as it is if the pattern does not match.
+     * The text node is left as it is if none of the words matches.
      *
      * @param {Text} _textNode - the text node to search for matches
-     * @param {RegExp} pattern - the global pattern to mark the matches of
+     * @param {string[][]} foldedWords - the words entered by the user, as computed by foldQuery
      */
-    private static highlightTextNode(_textNode: Text, pattern: RegExp) {
+    private static highlightTextNode(_textNode: Text, foldedWords: string[][]) {
         const text = _textNode.data;
-        pattern.lastIndex = 0;
-        let match = pattern.exec(text);
-        if (match === null) {
+        const ranges = TokenAutocomplete.findMatches(text, foldedWords);
+        if (ranges.length === 0) {
             return;
         }
 
         const _fragment = document.createDocumentFragment();
         let position = 0;
-        while (match !== null) {
-            if (match.index > position) {
-                _fragment.appendChild(document.createTextNode(text.substring(position, match.index)));
+        ranges.forEach(range => {
+            if (range[0] > position) {
+                _fragment.appendChild(document.createTextNode(text.substring(position, range[0])));
             }
             const _mark = document.createElement('mark');
             _mark.classList.add('token-autocomplete-match');
-            _mark.textContent = match[0];
+            _mark.textContent = text.substring(range[0], range[1]);
             _fragment.appendChild(_mark);
-            position = match.index + match[0].length;
-            match = pattern.exec(text);
-        }
+            position = range[1];
+        });
         if (position < text.length) {
             _fragment.appendChild(document.createTextNode(text.substring(position)));
         }
         _textNode.parentNode?.replaceChild(_fragment, _textNode);
-    }
-
-    /**
-     * Lists the lower case letters carrying diacritics for each base letter, like "àáâãäå…" for "a".
-     *
-     * The list is computed once from the Latin letters known to Unicode. It is empty in browsers lacking
-     * String.prototype.normalize, so that only the transcriptions of umlauts are matched there.
-     *
-     * @returns {{ [letter: string]: string }} the variants per base letter
-     */
-    private static getDiacriticVariants(): { [letter: string]: string } {
-        if (TokenAutocomplete.diacriticVariants === null) {
-            const variants: { [letter: string]: string } = {};
-            for (let code = 0x00C0; code <= 0x024F; code++) {
-                const letter = String.fromCharCode(code).toLowerCase();
-                const baseLetter = TokenAutocomplete.removeDiacritic(letter);
-                if (baseLetter !== letter && /^[a-z]$/.test(baseLetter)
-                    && (variants[baseLetter] || '').indexOf(letter) < 0) {
-                    variants[baseLetter] = (variants[baseLetter] || '') + letter;
-                }
-            }
-            TokenAutocomplete.diacriticVariants = variants;
-        }
-        return TokenAutocomplete.diacriticVariants;
-    }
-
-    /**
-     * Removes a diacritic like an umlaut or an accent from the given Latin letter, so "ä" becomes "a".
-     *
-     * @param {string} character - the character to remove the diacritic from
-     * @returns {string} the base letter or the given character if it carries no diacritic
-     */
-    private static removeDiacritic(character: string): string {
-        const code = character.charCodeAt(0);
-        // Only Latin letters are considered, as other scripts like Hangul would decompose into unrelated characters.
-        if (character.length !== 1 || code < 0x00C0 || code > 0x024F
-            || typeof (String.prototype as any).normalize !== 'function') {
-            return character;
-        }
-        return (character as any).normalize('NFD').charAt(0);
     }
 }
