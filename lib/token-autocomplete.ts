@@ -1421,10 +1421,14 @@ class TokenAutocomplete {
 
         /**
          * Removes all previous suggestions from the dropdown.
+         *
+         * This also forgets the query they were marked for, so that suggestions added by hand later on are not marked
+         * for an outdated query.
          */
         clearSuggestions() {
             this.abortPendingRequest();
             this.suggestions.innerHTML = '';
+            this.highlightedWords = [];
         }
 
         /**
@@ -1576,7 +1580,8 @@ class TokenAutocomplete {
         addSuggestion(suggestion: Suggestion, showSuggestions = true) {
             let element = this.renderer(suggestion);
 
-            // The placeholder offering a custom entry only repeats the input, marking it would tell the user nothing.
+            // Placeholders are never marked, no matter if they were added by us or delivered by the server: they either
+            // repeat the input to offer it as a custom entry or state that nothing was found.
             if (this.parent.options.highlightQuery && !suggestion.disabled && suggestion.type !== '_no_match_') {
                 TokenAutocomplete.highlightMatches(element, this.highlightedWords);
             }
@@ -1707,8 +1712,11 @@ class TokenAutocomplete {
 
     /**
      * Matches Unicode's combining diacritical marks, like the diaeresis which NFD splits off from "ü".
+     *
+     * The ranges cover the basic, the extended and the supplement block. The shorter \p{M} is not available, as it
+     * requires at least ES2018.
      */
-    private static readonly COMBINING_MARKS = /[\u0300-\u036f]/g;
+    private static readonly COMBINING_MARKS = /[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff]/g;
 
     /**
      * Folds without and with transcribing umlauts, so that "lufter" finds "Lüfter" and "saege" finds "Säge".
@@ -1752,16 +1760,16 @@ class TokenAutocomplete {
     /**
      * Folds each word of the given query once per mode of FOLD_MODES.
      *
-     * Words shorter than two characters are skipped, as a single letter would be marked in almost every suggestion.
+     * Words with less than two letters are skipped, as a single letter would be marked in almost every suggestion. The
+     * base letters are counted, so "ü" is a single letter no matter how it is encoded, whereas "ß" counts as "ss".
      *
      * @param {string} query - the text entered by the user
      * @returns {string[][]} the folded words for each mode of FOLD_MODES, in the same order
      */
-    static foldQuery(query: string): string[][] {
-        const words = query.split(/\s+/).filter(word => word.length >= 2);
+    private static foldQuery(query: string): string[][] {
+        const words = query.split(/\s+/).filter(word => TokenAutocomplete.fold(word, false).text.length >= 2);
         return TokenAutocomplete.FOLD_MODES.map(transcribeUmlauts => words
-            .map(word => TokenAutocomplete.fold(word, transcribeUmlauts).text)
-            .filter(word => word.length > 0));
+            .map(word => TokenAutocomplete.fold(word, transcribeUmlauts).text));
     }
 
     /**
@@ -1785,10 +1793,10 @@ class TokenAutocomplete {
             while (end < text.length && text.charAt(end).replace(TokenAutocomplete.COMBINING_MARKS, '') === '') {
                 end++;
             }
-            const letter = TokenAutocomplete.normalize(text.substring(start, end), 'NFC').toLowerCase();
+            const letter = text.substring(start, end).normalize('NFC').toLowerCase();
             const replacement = (transcribeUmlauts && TokenAutocomplete.TRANSCRIBED_UMLAUTS[letter])
                 || TokenAutocomplete.FOLDED_LETTERS[letter]
-                || TokenAutocomplete.normalize(letter, 'NFD').replace(TokenAutocomplete.COMBINING_MARKS, '');
+                || letter.normalize('NFD').replace(TokenAutocomplete.COMBINING_MARKS, '');
             for (let i = 0; i < replacement.length; i++) {
                 folded.text += replacement.charAt(i);
                 folded.starts.push(start);
@@ -1802,6 +1810,9 @@ class TokenAutocomplete {
     /**
      * Finds the ranges of the given text to mark, merging overlapping and adjacent matches into one.
      *
+     * A match has to start with a whole letter of the text, otherwise "eg" would mark "äg" in "Säge", as "ä" is folded
+     * into "ae". It may end within a letter though, so that the mark doesn't flicker while "saegeblaetter" is typed.
+     *
      * @param {string} text - the text to search for the words
      * @param {string[][]} foldedWords - the words entered by the user, as computed by foldQuery
      * @returns {number[][]} sorted, disjoint [start, end) ranges within the given text
@@ -1813,7 +1824,9 @@ class TokenAutocomplete {
             foldedWords[mode].forEach(word => {
                 let index = folded.text.indexOf(word);
                 while (index >= 0) {
-                    ranges.push([folded.starts[index], folded.ends[index + word.length - 1]]);
+                    if (folded.starts[index] !== folded.starts[index - 1]) {
+                        ranges.push([folded.starts[index], folded.ends[index + word.length - 1]]);
+                    }
                     index = folded.text.indexOf(word, index + 1);
                 }
             });
@@ -1830,20 +1843,6 @@ class TokenAutocomplete {
             }
         });
         return merged;
-    }
-
-    /**
-     * Converts the given text into the given Unicode normalization form.
-     *
-     * Browsers lacking String.prototype.normalize keep the text as it is, so only exact spellings of accents match
-     * there.
-     *
-     * @param {string} text - the text to normalize
-     * @param {string} form - the normalization form, like "NFC" or "NFD"
-     * @returns {string} the normalized text
-     */
-    private static normalize(text: string, form: string): string {
-        return typeof (String.prototype as any).normalize === 'function' ? (text as any).normalize(form) : text;
     }
 
     /**
