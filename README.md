@@ -7,6 +7,7 @@ Small demo: [click here](https://sabieber.github.io/token-autocomplete/)
 This library requires a somewhat modern browser (ES5 or later) and additionally the following features/polyfills:
 - [fetch](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API) for making HTTP requests
 - [Promise](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise) for handling asynchronous operations
+- [String.prototype.normalize](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String/normalize) for `highlightQuery` only
 
 ## Parameters
 
@@ -35,6 +36,32 @@ This library requires a somewhat modern browser (ES5 or later) and additionally 
 | showSuggestionsOnFocus            | If true, the suggestions are shown when the input field receives focus.                                                   | true                                                      |
 | requestDelay                      | The delay in milliseconds before a request for suggestions is sent after the user entered text.                           | 200                                                       |
 | maxInputLength                    | Maximum number of characters allowed in the editable input text (applies to typing and pasting). Use `null` for no limit. | null                                                      |
+| highlightQuery                    | If true, the words entered by the user are marked in the displayed suggestions, see "Highlighting the query".             | false                                                     |
+
+## Highlighting the query
+
+If `highlightQuery` is enabled, the words entered by the user are marked in each displayed suggestion by wrapping them
+in `<mark class="token-autocomplete-match">`. Words with less than two letters are ignored. Matches are found
+regardless of case and accents and also inside words, so `ventilator` is also marked in "Rohrventilator" and `noel`
+marks "Noël". German umlauts match their base letter as well as their transcription and vice versa, so `lufter` marks
+"Lüfter", `säge` marks "Saege" and `strasse` marks "Straße". Overlapping or adjacent matches are merged into one mark.
+Disabled suggestions, like headings, are never marked.
+
+By default, the whole text of a suggestion is searched for matches. If the element created by the `suggestionRenderer`
+carries or contains elements with a `data-highlight` attribute, only their text is marked:
+
+```
+<li>
+    <span data-highlight>Rohrventilator RR 125 C</span>
+    <small data-highlight>Art.-Nr. 03.12.0048</small>
+    <small>12 variants</small>
+</li>
+```
+
+Each piece of text is searched on its own, so a word which is interrupted by markup or a soft hyphen is not found, like
+"Rohrventilator" in `<b>Rohr</b>ventilator`, `Rohr<wbr>ventilator` or `Rohr&shy;ventilator`.
+
+The library only makes the matches bold. Use the class `token-autocomplete-match` to style them differently.
 
 ## Events
 

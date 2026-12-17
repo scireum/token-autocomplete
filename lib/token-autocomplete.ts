@@ -14,6 +14,13 @@ interface Suggestion {
     disabled: boolean | null
 }
 
+interface FoldedText {
+    text: string,
+    // For each character of text: the range of the original text it was folded from.
+    starts: number[],
+    ends: number[]
+}
+
 interface Options {
     name: string,
     selector: HTMLElement | string,
@@ -38,6 +45,7 @@ interface Options {
     showSuggestionsOnFocus: boolean,
     requestDelay: number,
     maxInputLength?: number | null,
+    highlightQuery?: boolean,
 }
 
 enum SelectModes {
@@ -165,6 +173,7 @@ class TokenAutocomplete {
         showSuggestionsOnFocus: true,
         requestDelay: 200,
         maxInputLength: null,
+        highlightQuery: false,
     };
     log: any;
 
@@ -1142,6 +1151,8 @@ class TokenAutocomplete {
         request: XMLHttpRequest | null;
         timeout: number | undefined;
         scrollParent: HTMLElement | Window | null = null;
+        // The words of the query the displayed suggestions were loaded for, as computed by foldQuery.
+        highlightedWords: string[][] = [];
         private hideHandler = () => {
             this.hideSuggestions();
         }
@@ -1275,6 +1286,7 @@ class TokenAutocomplete {
             }
             if (Array.isArray(this.parent.options.initialSuggestions)) {
                 this.clearSuggestions();
+                this.prepareHighlighting(value);
                 this.parent.options.initialSuggestions.forEach(suggestion => {
                     if (typeof suggestion !== 'object') {
                         // The suggestion is of wrong type and therefore ignored.
@@ -1409,10 +1421,14 @@ class TokenAutocomplete {
 
         /**
          * Removes all previous suggestions from the dropdown.
+         *
+         * This also forgets the query they were marked for, so that suggestions added by hand later on are not marked
+         * for an outdated query.
          */
         clearSuggestions() {
             this.abortPendingRequest();
             this.suggestions.innerHTML = '';
+            this.highlightedWords = [];
         }
 
         /**
@@ -1464,6 +1480,7 @@ class TokenAutocomplete {
                 this.request = null;
 
                 this.clearSuggestions();
+                this.prepareHighlighting(query);
 
                 let answer = request.response;
                 if (answer == null) {
@@ -1543,6 +1560,18 @@ class TokenAutocomplete {
         }
 
         /**
+         * Folds the given query once for all suggestions which are about to be added.
+         *
+         * The suggestions are marked for the query they were loaded for. The current input may already differ if the
+         * user kept typing while the request was pending.
+         *
+         * @param {string} query - the query the suggestions are loaded for
+         */
+        prepareHighlighting(query: string) {
+            this.highlightedWords = this.parent.options.highlightQuery ? TokenAutocomplete.foldQuery(query) : [];
+        }
+
+        /**
          * Adds a suggestion with the given text matching the users input to the dropdown.
          *
          * @param {string} suggestion - the metadata of the suggestion that should be added
@@ -1550,6 +1579,12 @@ class TokenAutocomplete {
          */
         addSuggestion(suggestion: Suggestion, showSuggestions = true) {
             let element = this.renderer(suggestion);
+
+            // Placeholders are never marked, no matter if they were added by us or delivered by the server: they either
+            // repeat the input to offer it as a custom entry or state that nothing was found.
+            if (this.parent.options.highlightQuery && !suggestion.disabled && suggestion.type !== '_no_match_') {
+                TokenAutocomplete.highlightMatches(element, this.highlightedWords);
+            }
 
             let value = suggestion.id || suggestion.value;
             let text = suggestion.completionLabel || suggestion.fieldLabel;
@@ -1659,5 +1694,208 @@ class TokenAutocomplete {
             return suggestion.dataset.disabled === 'true';
         }
         return true;
+    }
+
+    /**
+     * Lists the letters which Unicode does not decompose into a base letter and a combining mark.
+     */
+    private static readonly FOLDED_LETTERS: { [letter: string]: string } = {
+        'ß': 'ss', 'æ': 'ae', 'œ': 'oe', 'ø': 'o', 'ł': 'l', 'đ': 'd'
+    };
+
+    /**
+     * Maps German umlauts to their transcription, which is commonly used in product data.
+     */
+    private static readonly TRANSCRIBED_UMLAUTS: { [letter: string]: string } = {
+        'ä': 'ae', 'ö': 'oe', 'ü': 'ue'
+    };
+
+    /**
+     * Matches Unicode's combining diacritical marks, like the diaeresis which NFD splits off from "ü".
+     *
+     * The ranges cover the basic, the extended and the supplement block. The shorter \p{M} is not available, as it
+     * requires at least ES2018.
+     */
+    private static readonly COMBINING_MARKS = /[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff]/g;
+
+    /**
+     * Folds without and with transcribing umlauts, so that "lufter" finds "Lüfter" and "saege" finds "Säge".
+     */
+    private static readonly FOLD_MODES = [false, true];
+
+    /**
+     * Wraps each occurrence of the given words within the text of the given element in a mark element.
+     *
+     * Matches are found regardless of case and accents and also inside words, so that a query like "ventilator" is
+     * marked within compound words like "Rohrventilator" and "noel" marks "Noël". German umlauts match their base
+     * letter as well as their transcription, so "lufter" marks "Lüfter" and "säge" marks "Saege" and vice versa.
+     * Overlapping or adjacent matches are merged into one mark. If the element itself or any of its descendants
+     * carries a data-highlight attribute, only the text of these elements is marked.
+     *
+     * The text is never parsed as HTML: matching text nodes are replaced via the DOM, so special characters in the
+     * query neither break the markup nor allow injecting any. Text which has already been marked is left untouched.
+     *
+     * @param {HTMLElement} _element - the rendered suggestion to mark the query in
+     * @param {string[][]} foldedWords - the words entered by the user, as computed by foldQuery
+     */
+    static highlightMatches(_element: HTMLElement, foldedWords: string[][]) {
+        if (foldedWords.every(words => words.length === 0)) {
+            return;
+        }
+
+        if (_element.hasAttribute('data-highlight')) {
+            TokenAutocomplete.highlightMatchesInTextNodes(_element, foldedWords);
+            return;
+        }
+        const _highlightTargets = _element.querySelectorAll('[data-highlight]');
+        if (_highlightTargets.length === 0) {
+            TokenAutocomplete.highlightMatchesInTextNodes(_element, foldedWords);
+            return;
+        }
+        for (let i = 0; i < _highlightTargets.length; i++) {
+            TokenAutocomplete.highlightMatchesInTextNodes(_highlightTargets[i], foldedWords);
+        }
+    }
+
+    /**
+     * Folds each word of the given query once per mode of FOLD_MODES.
+     *
+     * Words with less than two letters are skipped, as a single letter would be marked in almost every suggestion. The
+     * base letters are counted, so "ü" is a single letter no matter how it is encoded, whereas "ß" counts as "ss".
+     *
+     * @param {string} query - the text entered by the user
+     * @returns {string[][]} the folded words for each mode of FOLD_MODES, in the same order
+     */
+    private static foldQuery(query: string): string[][] {
+        const words = query.split(/\s+/).filter(word => TokenAutocomplete.fold(word, false).text.length >= 2);
+        return TokenAutocomplete.FOLD_MODES.map(transcribeUmlauts => words
+            .map(word => TokenAutocomplete.fold(word, transcribeUmlauts).text));
+    }
+
+    /**
+     * Folds the given text into lower case without diacritics and remembers where each folded character came from.
+     *
+     * "Noël" becomes "noel". Umlauts become their base letter ("Lüfter" becomes "lufter") or, with transcribeUmlauts,
+     * their transcription ("Säge" becomes "saege"). Decomposed text ("u" followed by a combining diaeresis) is folded
+     * like its precomposed form.
+     *
+     * @param {string} text - the text to fold
+     * @param {boolean} transcribeUmlauts - whether umlauts are replaced by their transcription instead of their base
+     * letter
+     * @returns {FoldedText} the folded text along with the range of the original text each character was folded from
+     */
+    private static fold(text: string, transcribeUmlauts: boolean): FoldedText {
+        const folded: FoldedText = {text: '', starts: [], ends: []};
+        let start = 0;
+        while (start < text.length) {
+            // A letter and the combining marks following it are folded as one.
+            let end = start + 1;
+            while (end < text.length && text.charAt(end).replace(TokenAutocomplete.COMBINING_MARKS, '') === '') {
+                end++;
+            }
+            const letter = text.substring(start, end).normalize('NFC').toLowerCase();
+            const replacement = (transcribeUmlauts && TokenAutocomplete.TRANSCRIBED_UMLAUTS[letter])
+                || TokenAutocomplete.FOLDED_LETTERS[letter]
+                || letter.normalize('NFD').replace(TokenAutocomplete.COMBINING_MARKS, '');
+            for (let i = 0; i < replacement.length; i++) {
+                folded.text += replacement.charAt(i);
+                folded.starts.push(start);
+                folded.ends.push(end);
+            }
+            start = end;
+        }
+        return folded;
+    }
+
+    /**
+     * Finds the ranges of the given text to mark, merging overlapping and adjacent matches into one.
+     *
+     * A match has to start with a whole letter of the text, otherwise "eg" would mark "äg" in "Säge", as "ä" is folded
+     * into "ae". It may end within a letter though, so that the mark doesn't flicker while "saegeblaetter" is typed.
+     *
+     * @param {string} text - the text to search for the words
+     * @param {string[][]} foldedWords - the words entered by the user, as computed by foldQuery
+     * @returns {number[][]} sorted, disjoint [start, end) ranges within the given text
+     */
+    private static findMatches(text: string, foldedWords: string[][]): number[][] {
+        const ranges: number[][] = [];
+        TokenAutocomplete.FOLD_MODES.forEach((transcribeUmlauts, mode) => {
+            const folded = TokenAutocomplete.fold(text, transcribeUmlauts);
+            foldedWords[mode].forEach(word => {
+                let index = folded.text.indexOf(word);
+                while (index >= 0) {
+                    if (folded.starts[index] !== folded.starts[index - 1]) {
+                        ranges.push([folded.starts[index], folded.ends[index + word.length - 1]]);
+                    }
+                    index = folded.text.indexOf(word, index + 1);
+                }
+            });
+        });
+
+        ranges.sort((a, b) => a[0] - b[0]);
+        const merged: number[][] = [];
+        ranges.forEach(range => {
+            const last = merged[merged.length - 1];
+            if (last !== undefined && range[0] <= last[1]) {
+                last[1] = Math.max(last[1], range[1]);
+            } else {
+                merged.push([range[0], range[1]]);
+            }
+        });
+        return merged;
+    }
+
+    /**
+     * Wraps the matches of the given words within the text nodes below the given root in mark elements.
+     *
+     * The text nodes are collected first, as replacing them while walking the tree would derail the walker.
+     *
+     * @param {Node} _root - the node whose text should be marked
+     * @param {string[][]} foldedWords - the words entered by the user, as computed by foldQuery
+     */
+    private static highlightMatchesInTextNodes(_root: Node, foldedWords: string[][]) {
+        const _textNodes: Text[] = [];
+        const walker = document.createTreeWalker(_root, NodeFilter.SHOW_TEXT, null);
+        while (walker.nextNode()) {
+            const _textNode = walker.currentNode as Text;
+            const _parent = _textNode.parentNode;
+            if (!(_parent instanceof HTMLElement && _parent.classList.contains('token-autocomplete-match'))) {
+                _textNodes.push(_textNode);
+            }
+        }
+        _textNodes.forEach(_textNode => TokenAutocomplete.highlightTextNode(_textNode, foldedWords));
+    }
+
+    /**
+     * Replaces the given text node by plain text nodes and a mark element for each match of the given words.
+     *
+     * The text node is left as it is if none of the words matches.
+     *
+     * @param {Text} _textNode - the text node to search for matches
+     * @param {string[][]} foldedWords - the words entered by the user, as computed by foldQuery
+     */
+    private static highlightTextNode(_textNode: Text, foldedWords: string[][]) {
+        const text = _textNode.data;
+        const ranges = TokenAutocomplete.findMatches(text, foldedWords);
+        if (ranges.length === 0) {
+            return;
+        }
+
+        const _fragment = document.createDocumentFragment();
+        let position = 0;
+        ranges.forEach(range => {
+            if (range[0] > position) {
+                _fragment.appendChild(document.createTextNode(text.substring(position, range[0])));
+            }
+            const _mark = document.createElement('mark');
+            _mark.classList.add('token-autocomplete-match');
+            _mark.textContent = text.substring(range[0], range[1]);
+            _fragment.appendChild(_mark);
+            position = range[1];
+        });
+        if (position < text.length) {
+            _fragment.appendChild(document.createTextNode(text.substring(position)));
+        }
+        _textNode.parentNode?.replaceChild(_fragment, _textNode);
     }
 }
