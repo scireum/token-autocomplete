@@ -177,7 +177,7 @@
     color: #808080;
 }
 
-mark.token-autocomplete-match {
+.token-autocomplete-match {
     padding: 0;
     color: inherit;
     background: transparent;
