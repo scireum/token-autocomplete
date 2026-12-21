@@ -12,6 +12,7 @@
         "noImplicitReturns": true,
         "lib": [
             "ES5",
+            "ES2015.Core",
             "ES2015.Promise",
             "dom"
         ],

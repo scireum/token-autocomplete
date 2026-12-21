@@ -179,6 +179,10 @@
             Pancake
         </option>
     </div>
+
+    <h1>Search Mode with highlighted query</h1>
+
+    <div id="searchSelect2"></div>
 </form>
 
 
@@ -395,6 +399,24 @@
     });
 
     searchSelect1.debug(true);
+
+    let searchSelect2 = new TokenAutocomplete({
+        name: 'searchSelect2',
+        selector: '#searchSelect2',
+        noMatchesText: 'No matching results...',
+        selectMode: 2,
+        optional: true,
+        highlightQuery: true,
+        initialSuggestions: [
+            {value: 'apple', fieldLabel: 'Apple', completionDescription: 'Fruit'},
+            {value: 'apple-pie', fieldLabel: 'Apple pie', completionDescription: 'Baked with apples'},
+            {value: 'applesauce', fieldLabel: 'Applesauce', completionDescription: 'Pureed apples, goes well with pancakes'},
+            {value: 'pancake', fieldLabel: 'Pancake', completionDescription: 'Sweet, try it with applesauce'},
+            {value: 'creme-brulee', fieldLabel: 'Crème brûlée', completionDescription: 'Creamy dessert'}
+        ]
+    });
+
+    searchSelect2.debug(true);
 
 </script>
 </body>
